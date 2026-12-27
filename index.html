@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simulasi Fisika 3D: Dam Break (SPH &amp; Three.js)</title>
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- ES Module Import Map menggunakan CDN unpkg (Three.js + OrbitControls) -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="canvas-container"></div>
+
+  <aside id="ui-panel" aria-label="Kontrol Simulasi Dam Break">
+    <div class="title-row">
+      <h1>Dam Break 3D</h1>
+      <span class="badge" id="fps-badge">60 FPS</span>
+    </div>
+    <p class="subtitle">SPH · Spatial Hash Grid · Three.js</p>
+
+    <div class="legend-block" aria-label="Legenda warna kecepatan partikel">
+      <div class="legend-bar"></div>
+      <div class="legend-labels">
+        <span>Tenang</span>
+        <span>Arus</span>
+        <span>Buih Cepat</span>
+      </div>
+    </div>
+
+    <div class="control-group">
+      <div class="control-header">
+        <label for="gravity-slider">Kekuatan Gravitasi</label>
+        <span class="control-value" id="gravity-value">9.8 m/s²</span>
+      </div>
+      <input id="gravity-slider" type="range" min="1.0" max="20.0" step="0.1" value="9.8" />
+    </div>
+
+    <div class="control-group">
+      <div class="control-header">
+        <label for="viscosity-slider">Kekentalan (Viscosity)</label>
+        <span class="control-value" id="viscosity-value">0.030</span>
+      </div>
+      <input id="viscosity-slider" type="range" min="0.005" max="0.250" step="0.005" value="0.030" />
+    </div>
+
+    <div class="btn-grid">
+      <button id="btn-break" class="primary" type="button">Pecahkan Bendungan</button>
+      <button id="btn-reset" class="danger" type="button">Reset</button>
+    </div>
+
+    <div class="stats">
+      <span>Jumlah partikel</span>
+      <strong id="stat-particles">1.350</strong>
+      <span>Status pintu air</span>
+      <strong id="stat-status" class="status-ready">Tertahan</strong>
+      <span>Kecepatan maks</span>
+      <strong id="stat-speed">0.00 m/s</strong>
+    </div>
+  </aside>
+
+  <div id="file-protocol-warning" role="alert" hidden>
+    <strong>Server Lokal Diperlukan:</strong> ES Modules tidak dapat dimuat langsung melalui protokol <code>file://</code>. Jalankan folder ini memakai VS Code Live Server atau perintah <code>python -m http.server 8080</code> lalu buka <code>http://localhost:8080</code>.
+  </div>
+
+  <div id="hint-bar">Drag kiri: putar kamera · Scroll: zoom · Drag kanan: geser · [Spasi] Pecahkan · [R] Reset</div>
+
+  <script>
+    if (window.location.protocol === 'file:') {
+      const warn = document.getElementById('file-protocol-warning');
+      if (warn) warn.hidden = false;
+    }
+  </script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
