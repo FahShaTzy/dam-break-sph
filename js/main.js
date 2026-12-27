@@ -33,6 +33,20 @@ const ui = setupUIControls({
     sim.reset();
     gateController.resetGateVisual();
     waterRenderer.update(sim);
+  },
+  onPresetApplied: () => {
+    gateController.resetGateVisual();
+    waterRenderer.update(sim);
+  },
+  onResolutionChange: () => {
+    waterRenderer.update(sim);
+  },
+  onAddWater: () => {
+    const added = sim.addWaterBurst(CFG.ADD_WATER_BATCH);
+    if (added > 0) {
+      waterRenderer.update(sim);
+    }
+    return added;
   }
 });
 

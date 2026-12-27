@@ -1,5 +1,5 @@
-// Renderer partikel air memakai THREE.InstancedMesh dengan pewarnaan dinamis berbasis kecepatan (setColorAt):
-// biru tua saat tenang -> sian cerah saat mengalir -> biru muda / putih buih saat bergerak cepat.
+// Renderer partikel air memakai THREE.InstancedMesh dengan skala ukuran dinamis
+// dan pewarnaan berbasis kecepatan (setColorAt): biru tua -> sian -> putih buih.
 
 import * as THREE from 'three';
 import { CFG } from './config.js';
@@ -7,9 +7,10 @@ import { CFG } from './config.js';
 export class WaterRenderer {
   constructor(scene, cfg = CFG) {
     this.cfg = cfg;
-    const count = cfg.PARTICLE_COUNT;
+    const maxCount = cfg.MAX_PARTICLES;
 
-    const geometry = new THREE.SphereGeometry(cfg.RENDER_RADIUS, 14, 10);
+    // Geometri bola satuan (radius = 1) agar ukuran partikel bisa diskalakan langsung di matriks instance
+    const geometry = new THREE.SphereGeometry(1, 12, 9);
 
     // Warna dasar material HARUS putih (0xffffff) karena InstancedMesh mengalikannya dengan instanceColor
     const material = new THREE.MeshPhysicalMaterial({
@@ -23,9 +24,9 @@ export class WaterRenderer {
       envMapIntensity: 1.4
     });
 
-    this.mesh = new THREE.InstancedMesh(geometry, material, count);
+    this.mesh = new THREE.InstancedMesh(geometry, material, maxCount);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.mesh.count = count;
+    this.mesh.count = cfg.DEFAULT_PARTICLE_COUNT;
     this.mesh.castShadow = true;
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 1;
@@ -36,8 +37,8 @@ export class WaterRenderer {
     this.tempColor = new THREE.Color();
     this.dummyMatrix = new THREE.Matrix4();
 
-    // Inisialisasi buffer instanceColor sejak awal
-    for (let i = 0; i < count; i++) {
+    // Inisialisasi buffer instanceColor penuh untuk seluruh MAX_PARTICLES
+    for (let i = 0; i < maxCount; i++) {
       this.mesh.setColorAt(i, this.colorCalm);
     }
     this.mesh.instanceColor.needsUpdate = true;
@@ -46,21 +47,31 @@ export class WaterRenderer {
   }
 
   /**
-   * Memperbarui matriks posisi dan warna setiap partikel berdasarkan laju geraknya.
+   * Memperbarui matriks posisi + skala radius dan warna setiap partikel berdasarkan laju geraknya.
    */
   update(sim) {
     const n = sim.count;
+    const r = sim.renderRadius;
     const invFoamSpeed = 1 / this.cfg.FOAM_SPEED;
     const { px, py, pz, vx, vy, vz } = sim;
     const { mesh, dummyMatrix, colorCalm, colorMid, colorFoam, tempColor } = this;
+    const e = dummyMatrix.elements;
 
     mesh.count = n;
+    e[0] = r;
+    e[5] = r;
+    e[10] = r;
 
     for (let i = 0; i < n; i++) {
-      dummyMatrix.makeTranslation(px[i], py[i], pz[i]);
+      e[12] = px[i];
+      e[13] = py[i];
+      e[14] = pz[i];
       mesh.setMatrixAt(i, dummyMatrix);
 
-      const speed = Math.hypot(vx[i], vy[i], vz[i]);
+      const vxi = vx[i];
+      const vyi = vy[i];
+      const vzi = vz[i];
+      const speed = Math.sqrt(vxi * vxi + vyi * vyi + vzi * vzi);
       const t = Math.min(1, speed * invFoamSpeed);
 
       // Gradasi 3 tahap: biru tua (0.0) -> sian terang (0.45) -> buih putih (1.0)

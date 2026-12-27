@@ -1,5 +1,5 @@
 // Engine fisika fluida 3D Smoothed Particle Hydrodynamics (SPH) untuk skenario Dam Break.
-// Menggunakan Structure-of-Arrays (Float32Array) + SpatialHashGrid + tumbukan AABB rintangan & akuarium.
+// Mendukung ukuran partikel & jumlah partikel dinamis hingga MAX_PARTICLES tanpa realokasi buffer.
 
 import { CFG } from './config.js';
 import { SpatialHashGrid } from './spatialHashGrid.js';
@@ -12,13 +12,68 @@ function deterministicJitter(index, salt) {
 export class DamBreakSPH {
   constructor(cfg = CFG) {
     this.cfg = cfg;
-    this.count = cfg.PARTICLE_COUNT;
-    const N = this.count;
+    const maxN = cfg.MAX_PARTICLES;
+    this.maxParticles = maxN;
+    this.mass = cfg.MASS;
 
-    const h = cfg.H;
+    // Parameter dinamis yang diatur melalui UI
+    this.particleScale = cfg.DEFAULT_PARTICLE_SCALE;
+    this.targetCount = cfg.DEFAULT_PARTICLE_COUNT;
+    this.count = this.targetCount;
+    this.gravity = cfg.DEFAULT_GRAVITY;
+    this.viscosity = cfg.DEFAULT_VISCOSITY;
+    this.isDamBroken = false;
+    this.maxSpeed = 0;
+
+    // Data partikel Structure-of-Arrays pra-alokasi penuh hingga MAX_PARTICLES (zero GC)
+    this.px = new Float32Array(maxN);
+    this.py = new Float32Array(maxN);
+    this.pz = new Float32Array(maxN);
+    this.vx = new Float32Array(maxN);
+    this.vy = new Float32Array(maxN);
+    this.vz = new Float32Array(maxN);
+    this.ax = new Float32Array(maxN);
+    this.ay = new Float32Array(maxN);
+    this.az = new Float32Array(maxN);
+    this.xsphX = new Float32Array(maxN);
+    this.xsphY = new Float32Array(maxN);
+    this.xsphZ = new Float32Array(maxN);
+    this.rho = new Float32Array(maxN);
+    this.pressure = new Float32Array(maxN);
+
+    // Spatial Hash Grid pra-alokasi hingga MAX_PARTICLES
+    this.grid = new SpatialHashGrid(maxN, cfg.BASE_SPACING * 2, 16384);
+
+    // Bangun collider AABB rintangan (perpanjang ke bawah lantai & keluar dinding flush
+    // agar resolusi penetrasi tidak pernah mendorong partikel keluar akuarium atau menembus lantai)
+    this.obstacleColliders = cfg.OBSTACLES.map((obs) => ({
+      minX: obs.cx - obs.wx * 0.5,
+      maxX: obs.cx + obs.wx * 0.5,
+      minY: -0.25,
+      maxY: obs.hy,
+      minZ: obs.flushMinZ ? -cfg.TANK_HALF_Z - 0.25 : obs.cz - obs.wz * 0.5,
+      maxZ: obs.flushMaxZ ? cfg.TANK_HALF_Z + 0.25 : obs.cz + obs.wz * 0.5
+    }));
+
+    this._updateKernelFromScale(this.particleScale);
+    this.reset();
+  }
+
+  /**
+   * Menghitung ulang konstanta kernel SPH 3D & radius sel Spatial Hash Grid
+   * ketika skala ukuran partikel diubah.
+   */
+  _updateKernelFromScale(scale) {
+    const cfg = this.cfg;
+    const clamped = Math.max(cfg.MIN_PARTICLE_SCALE, Math.min(cfg.MAX_PARTICLE_SCALE, scale));
+    this.particleScale = clamped;
+    this.spacing = cfg.BASE_SPACING * clamped;
+    this.particleRadius = cfg.BASE_PARTICLE_RADIUS * clamped;
+    this.renderRadius = cfg.BASE_RENDER_RADIUS * clamped;
+
+    const h = 2.0 * this.spacing;
     this.h = h;
     this.h2 = h * h;
-    this.mass = cfg.MASS;
 
     // Konstanta kernel SPH 3D (Müller et al., 2003)
     this.POLY6 = 315 / (64 * Math.PI * Math.pow(h, 9));
@@ -26,9 +81,9 @@ export class DamBreakSPH {
     this.VISC_LAP = 45 / (Math.PI * Math.pow(h, 6));
     this.SELF_DENSITY = this.mass * this.POLY6 * Math.pow(this.h2, 3);
 
-    // Kalibrasi rest density (rho0) dari kisi kubik 3D berjarak SPACING
+    // Kalibrasi rest density (rho0) dari kisi kubik 3D berjarak this.spacing
     let latticeDensity = 0;
-    const step = cfg.SPACING;
+    const step = this.spacing;
     const span = Math.ceil(h / step);
     for (let ix = -span; ix <= span; ix++) {
       for (let iy = -span; iy <= span; iy++) {
@@ -42,69 +97,61 @@ export class DamBreakSPH {
       }
     }
     this.restDensity = 0.88 * latticeDensity;
-    // Persamaan keadaan Tait (gamma = 3): P = max(0, B * ((rho / rho0)^3 - 1))
-    this.eosB = (this.restDensity * cfg.SOUND_SPEED * cfg.SOUND_SPEED) / 3;
 
-    // Parameter dinamis yang diatur melalui UI
-    this.gravity = cfg.DEFAULT_GRAVITY;
-    this.viscosity = cfg.DEFAULT_VISCOSITY;
-    this.isDamBroken = false;
-    this.maxSpeed = 0;
+    // Skala kecepatan suara efektif agar stabil CFL pada 4 substep di seluruh skala partikel
+    const effSound = cfg.SOUND_SPEED * Math.sqrt(Math.max(0.65, clamped));
+    this.eosB = (this.restDensity * effSound * effSound) / 3;
 
-    // Data partikel Structure-of-Arrays (zero GC, ramah cache CPU)
-    this.px = new Float32Array(N);
-    this.py = new Float32Array(N);
-    this.pz = new Float32Array(N);
-    this.vx = new Float32Array(N);
-    this.vy = new Float32Array(N);
-    this.vz = new Float32Array(N);
-    this.ax = new Float32Array(N);
-    this.ay = new Float32Array(N);
-    this.az = new Float32Array(N);
-    this.xsphX = new Float32Array(N);
-    this.xsphY = new Float32Array(N);
-    this.xsphZ = new Float32Array(N);
-    this.rho = new Float32Array(N);
-    this.pressure = new Float32Array(N);
-
-    // Spatial Hash Grid dengan ukuran sel = H
-    this.grid = new SpatialHashGrid(N, h, 4096);
-
-    // Bangun collider AABB rintangan (perpanjang ke bawah lantai & keluar dinding flush
-    // agar resolusi penetrasi tidak pernah mendorong partikel keluar akuarium atau menembus lantai)
-    this.obstacleColliders = cfg.OBSTACLES.map((obs) => ({
-      minX: obs.cx - obs.wx * 0.5,
-      maxX: obs.cx + obs.wx * 0.5,
-      minY: -0.25,
-      maxY: obs.hy,
-      minZ: obs.flushMinZ ? -cfg.TANK_HALF_Z - 0.25 : obs.cz - obs.wz * 0.5,
-      maxZ: obs.flushMaxZ ? cfg.TANK_HALF_Z + 0.25 : obs.cz + obs.wz * 0.5
-    }));
-
-    this.reset();
+    this.grid.setCellSize(h);
   }
 
   /**
-   * Menyusun ulang 1.350 partikel menjadi kolom balok padat di sisi kiri akuarium
+   * Menghitung kapasitas maksimum partikel yang muat rapi di belakang pintu air sementara
+   * pada skala partikel tertentu tanpa melampaui tinggi kaca akuarium.
+   */
+  getMaxReservoirCapacity(scale = this.particleScale) {
+    const cfg = this.cfg;
+    const spacing = cfg.BASE_SPACING * scale;
+    const rp = cfg.BASE_PARTICLE_RADIUS * scale;
+    const reservoirWidthX = (cfg.GATE_X - cfg.GATE_THICKNESS * 0.5) - (-cfg.TANK_HALF_X);
+
+    const nx = Math.max(4, Math.floor((reservoirWidthX - 2 * rp - 0.006) / spacing) + 1);
+    const nz = Math.max(4, Math.floor((cfg.TANK_DEPTH_Z - 2 * rp - 0.006) / spacing) + 1);
+    const nyMax = Math.max(6, Math.floor((cfg.TANK_HEIGHT_Y - 0.05 - rp) / spacing));
+    const maxCapacity = Math.min(cfg.MAX_PARTICLES, nx * nz * nyMax);
+
+    return { nx, nz, nyMax, maxCapacity };
+  }
+
+  /**
+   * Menyusun ulang partikel menjadi kolom balok padat di sisi kiri akuarium
    * dan menutup kembali pintu air sementara.
    */
   reset() {
     const cfg = this.cfg;
-    const rp = cfg.PARTICLE_RADIUS;
-    const spacing = cfg.SPACING;
-    const startX = -cfg.TANK_HALF_X + rp + 0.005;
+    const rp = this.particleRadius;
+    const spacing = this.spacing;
+    const cap = this.getMaxReservoirCapacity(this.particleScale);
+    const activeTarget = Math.min(this.targetCount, cap.maxCapacity);
+
+    const minX = -cfg.TANK_HALF_X + rp + 0.004;
+    const maxGateX = cfg.GATE_X - cfg.GATE_THICKNESS * 0.5 - rp - 0.004;
+    const spanX = Math.max(0, maxGateX - minX);
+    const stepX = cap.nx > 1 ? Math.min(spacing, spanX / (cap.nx - 1)) : 0;
+
     const startY = rp + 0.004;
-    const startZ = -0.5 * (cfg.GRID_NZ - 1) * spacing;
+    const startZ = -0.5 * (cap.nz - 1) * spacing;
+    const jitterAmp = 0.03 * spacing;
 
     let idx = 0;
-    for (let iy = 0; iy < cfg.GRID_NY; iy++) {
-      for (let ix = 0; ix < cfg.GRID_NX; ix++) {
-        for (let iz = 0; iz < cfg.GRID_NZ; iz++) {
-          const jx = deterministicJitter(idx, 1) * 0.0028;
-          const jy = deterministicJitter(idx, 2) * 0.0028;
-          const jz = deterministicJitter(idx, 3) * 0.0028;
+    for (let iy = 0; iy < cap.nyMax && idx < activeTarget; iy++) {
+      for (let ix = 0; ix < cap.nx && idx < activeTarget; ix++) {
+        for (let iz = 0; iz < cap.nz && idx < activeTarget; iz++) {
+          const jx = deterministicJitter(idx, 1) * jitterAmp;
+          const jy = deterministicJitter(idx, 2) * jitterAmp;
+          const jz = deterministicJitter(idx, 3) * jitterAmp;
 
-          this.px[idx] = startX + ix * spacing + jx;
+          this.px[idx] = minX + ix * stepX + jx;
           this.py[idx] = startY + iy * spacing + jy;
           this.pz[idx] = startZ + iz * spacing + jz;
 
@@ -120,6 +167,7 @@ export class DamBreakSPH {
     }
 
     this.count = idx;
+    this.targetCount = idx;
     this.isDamBroken = false;
     this.maxSpeed = 0;
   }
@@ -136,6 +184,127 @@ export class DamBreakSPH {
     this.viscosity = Math.max(0.001, Math.min(0.5, viscosity));
   }
 
+  /**
+   * Mengubah skala ukuran partikel (0.60 - 1.00).
+   * Saat pintu air masih tertutup, kolom air langsung disusun ulang dengan rapi.
+   */
+  setParticleScale(scale) {
+    this._updateKernelFromScale(scale);
+    if (!this.isDamBroken) {
+      const cap = this.getMaxReservoirCapacity(this.particleScale);
+      this.targetCount = Math.min(this.targetCount, cap.maxCapacity);
+      this.reset();
+    }
+  }
+
+  /**
+   * Mengubah jumlah partikel target. Jika melebihi kapasitas ruang di belakang pintu air
+   * pada ukuran saat ini, ukuran partikel otomatis diperkecil agar muat rapi tanpa meluber.
+   */
+  setTargetCount(count) {
+    const cfg = this.cfg;
+    const desired = Math.max(cfg.MIN_PARTICLE_COUNT, Math.min(cfg.MAX_PARTICLES, Math.round(count)));
+
+    if (desired > this.getMaxReservoirCapacity(this.particleScale).maxCapacity) {
+      let s = this.particleScale;
+      while (s > cfg.MIN_PARTICLE_SCALE) {
+        s = Math.max(cfg.MIN_PARTICLE_SCALE, +(s - 0.01).toFixed(2));
+        if (this.getMaxReservoirCapacity(s).maxCapacity >= desired) break;
+      }
+      this._updateKernelFromScale(s);
+    }
+
+    const cap = this.getMaxReservoirCapacity(this.particleScale);
+    const nextTarget = Math.min(desired, cap.maxCapacity);
+
+    if (!this.isDamBroken) {
+      this.targetCount = nextTarget;
+      this.reset();
+    } else {
+      this.targetCount = nextTarget;
+      if (nextTarget > this.count) {
+        this.addWaterBurst(nextTarget - this.count, false);
+      } else if (nextTarget < this.count) {
+        this.count = nextTarget;
+      }
+    }
+  }
+
+  /**
+   * Menerapkan preset ukuran & jumlah partikel sekaligus lalu me-reset kolom bendungan.
+   */
+  applyPreset(scale, count) {
+    this._updateKernelFromScale(scale);
+    const cap = this.getMaxReservoirCapacity(this.particleScale);
+    this.targetCount = Math.min(count, cap.maxCapacity);
+    this.reset();
+  }
+
+  /**
+   * Menambah volume air baru:
+   * - Jika pintu air masih tertahan: menambah tinggi/kepadatan kolom bendungan.
+   * - Jika bendungan sudah pecah: menjatuhkan blok guyuran air baru dari atas sisi kiri akuarium.
+   */
+  addWaterBurst(amount = this.cfg.ADD_WATER_BATCH, updateTarget = true) {
+    const cfg = this.cfg;
+    if (!this.isDamBroken) {
+      if (this.targetCount >= cfg.MAX_PARTICLES) return 0;
+      const prev = this.count;
+      this.setTargetCount(Math.min(cfg.MAX_PARTICLES, this.targetCount + amount));
+      return this.count - prev;
+    }
+
+    const room = cfg.MAX_PARTICLES - this.count;
+    if (room <= 0) return 0;
+
+    const toAdd = Math.min(amount, room);
+    const rp = this.particleRadius;
+    const step = this.spacing * 1.02;
+
+    // Cari ketinggian air tertinggi di sisi kiri agar air tambahan tidak bertumpuk di dalam air lama
+    let leftMaxY = 0;
+    for (let i = 0; i < this.count; i++) {
+      if (this.px[i] < cfg.GATE_X + 0.2 && this.py[i] > leftMaxY) {
+        leftMaxY = this.py[i];
+      }
+    }
+
+    const x0 = -cfg.TANK_HALF_X + rp + 0.04;
+    const x1 = cfg.GATE_X - rp - 0.04;
+    const z0 = -cfg.TANK_HALF_Z + rp + 0.04;
+    const z1 = cfg.TANK_HALF_Z - rp - 0.04;
+    const y1 = cfg.TANK_CEILING_Y - rp - 0.04;
+    const y0 = Math.min(y1 - step * 3, Math.max(0.85, leftMaxY + step * 1.4));
+    const jitterAmp = 0.03 * this.spacing;
+
+    let added = 0;
+    let idx = this.count;
+
+    for (let y = y0; y <= y1 && added < toAdd; y += step) {
+      for (let x = x0; x <= x1 && added < toAdd; x += step) {
+        for (let z = z0; z <= z1 && added < toAdd; z += step) {
+          this.px[idx] = x + deterministicJitter(idx, 11) * jitterAmp;
+          this.py[idx] = y + deterministicJitter(idx, 17) * jitterAmp;
+          this.pz[idx] = z + deterministicJitter(idx, 23) * jitterAmp;
+          this.vx[idx] = 0.25;
+          this.vy[idx] = -1.4;
+          this.vz[idx] = 0;
+          this.ax[idx] = 0;
+          this.ay[idx] = 0;
+          this.az[idx] = 0;
+          idx++;
+          added++;
+        }
+      }
+    }
+
+    this.count = idx;
+    if (updateTarget) {
+      this.targetCount = this.count;
+    }
+    return added;
+  }
+
   _computePressure() {
     const n = this.count;
     const invRest = 1 / this.restDensity;
@@ -143,7 +312,9 @@ export class DamBreakSPH {
     const { rho, pressure } = this;
 
     for (let i = 0; i < n; i++) {
-      const ratio = rho[i] * invRest;
+      // Batasi rasio kepadatan maks agar perubahan ukuran partikel saat mengalir tetap mulus
+      const rawRatio = rho[i] * invRest;
+      const ratio = rawRatio > 1.38 ? 1.38 : rawRatio;
       const p = eosB * (ratio * ratio * ratio - 1.0);
       // Clamp tekanan >= 0 untuk mencegah clumping (tensile instability) di permukaan bebas
       pressure[i] = p > 0 ? p : 0;
@@ -162,7 +333,7 @@ export class DamBreakSPH {
     const poly6 = this.POLY6;
     const xsphEps = this.cfg.XSPH_BASE + Math.min(0.075, this.viscosity * 0.4);
     const gravityY = -this.gravity;
-    const coreDist = 0.55 * this.cfg.SPACING;
+    const coreDist = 0.55 * this.spacing;
     const coreStiff = 44.0;
 
     const {
@@ -241,7 +412,7 @@ export class DamBreakSPH {
   _integrateAndCollide(dt) {
     const cfg = this.cfg;
     const n = this.count;
-    const rp = cfg.PARTICLE_RADIUS;
+    const rp = this.particleRadius;
     const rp2 = rp * rp;
     const maxSpeed = cfg.MAX_SPEED;
     const maxSpeed2 = maxSpeed * maxSpeed;
@@ -320,7 +491,6 @@ export class DamBreakSPH {
           const d2 = dx * dx + dy * dy + dz * dz;
 
           if (d2 > 1e-12 && d2 < rp2) {
-            // Pusat partikel di luar AABB, permukaan menyentuh sisi/tepi/sudut balok
             const dist = Math.sqrt(d2);
             const invD = 1 / dist;
             const nx = dx * invD;
@@ -344,7 +514,6 @@ export class DamBreakSPH {
               nvz -= (nvz - vnAfter * nz) * obsFric;
             }
           } else if (d2 <= 1e-12) {
-            // Pusat partikel masuk ke dalam AABB: dorong keluar melalui sisi terbuka terdekat
             const dLeft = npx - ob.minX;
             const dRight = ob.maxX - npx;
             const dTop = ob.maxY - npy;

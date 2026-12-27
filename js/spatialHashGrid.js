@@ -7,7 +7,7 @@ const FWD_OY = new Int8Array([0, 1, 1, 1, -1, -1, -1, 0, 0, 0, 1, 1, 1]);
 const FWD_OZ = new Int8Array([0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
 
 export class SpatialHashGrid {
-  constructor(maxParticles, cellSize, hashSize = 4096) {
+  constructor(maxParticles, cellSize, hashSize = 16384) {
     this.cellSize = cellSize;
     this.h2 = cellSize * cellSize;
     this.invCellSize = 1 / cellSize;
@@ -23,7 +23,7 @@ export class SpatialHashGrid {
     this.cellZ = new Int32Array(maxParticles);
 
     // Cache daftar pasangan tetangga simetris (i, j) untuk dipakai ulang pada pass gaya tekanan & viskositas
-    this.maxPairs = maxParticles * 64;
+    this.maxPairs = maxParticles * 56;
     this.pairI = new Int32Array(this.maxPairs);
     this.pairJ = new Int32Array(this.maxPairs);
     this.pairDx = new Float32Array(this.maxPairs);
@@ -31,6 +31,15 @@ export class SpatialHashGrid {
     this.pairDz = new Float32Array(this.maxPairs);
     this.pairR2 = new Float32Array(this.maxPairs);
     this.pairCount = 0;
+  }
+
+  /**
+   * Memperbarui ukuran sel hash spasial (= smoothing radius H) saat ukuran partikel diubah.
+   */
+  setCellSize(cellSize) {
+    this.cellSize = cellSize;
+    this.h2 = cellSize * cellSize;
+    this.invCellSize = 1 / cellSize;
   }
 
   /**

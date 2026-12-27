@@ -35,6 +35,33 @@
       </div>
     </div>
 
+    <div class="preset-group">
+      <div class="control-header">
+        <label>Preset Ukuran &amp; Jumlah Air</label>
+      </div>
+      <div class="preset-row">
+        <button class="preset-btn active" data-preset="standard" type="button">Standar (1.350)</button>
+        <button class="preset-btn" data-preset="fine" type="button">Rapat (3.000)</button>
+        <button class="preset-btn" data-preset="ultra" type="button">Ultra (5.000)</button>
+      </div>
+    </div>
+
+    <div class="control-group">
+      <div class="control-header">
+        <label for="size-slider">Ukuran Partikel Air</label>
+        <span class="control-value" id="size-value">100%</span>
+      </div>
+      <input id="size-slider" type="range" min="60" max="100" step="2" value="100" />
+    </div>
+
+    <div class="control-group">
+      <div class="control-header">
+        <label for="count-slider">Jumlah Partikel Air</label>
+        <span class="control-value" id="count-value">1.350</span>
+      </div>
+      <input id="count-slider" type="range" min="800" max="5500" step="50" value="1350" />
+    </div>
+
     <div class="control-group">
       <div class="control-header">
         <label for="gravity-slider">Kekuatan Gravitasi</label>
@@ -55,6 +82,8 @@
       <button id="btn-break" class="primary" type="button">Pecahkan Bendungan</button>
       <button id="btn-reset" class="danger" type="button">Reset</button>
     </div>
+
+    <button id="btn-add-water" class="secondary-action" type="button">+ Tambah Air (+400 Partikel)</button>
 
     <div class="stats">
       <span>Jumlah partikel</span>
